@@ -19,9 +19,11 @@ The app supports live regional angles, requested-alert display, calibration, pau
 
 ## Device setup
 
-Verify the physical sensor order: mux channel **0 upper (T3), 1 middle (T12), 2 lower (L5)**. Confirm which signed sensor axis points headward and which points outward from the back. Send the verified `axes <headward> <outward>` command through **Diagnostics**, then `mount-ok`. Hold neutral for the firmware's settling and stillness capture. Follow [firmware setup](../docs/SETUP.md) for mounting verification; axis direction cannot be inferred from the board labels alone. Settings, axes and neutral are RAM-only and must be restored after a power cycle.
+Verify the physical sensor order: mux channel **0 upper (T3), 1 middle (T12), 2 lower (L5)**. Confirm placement by moving each sensor separately and checking `sense` diagnostics. Confirm which signed sensor axis points headward and which points outward from the back. Send the verified `axes <headward> <outward>` command through **Diagnostics**, then `mount-ok`. Hold neutral for the firmware's settling and stillness capture. Follow [firmware setup](../docs/SETUP.md) for mounting verification; axis direction cannot be inferred from the board labels alone. Settings, axes and neutral are RAM-only and must be restored after a power cycle.
 
 Readings are already baseline-relative. Firmware reports differences T3−T12 and T12−L5; do not invert the visual to hide reversed sensor wiring. The app preserves the signed device readings and displays the global requested alert, which is not measured vibration. Production feedback stays on the MCU.
+
+For signed whole-trunk lean, upload the firmware accompanying this desktop revision, restart the app and recalibrate neutral. Readings now include `base_deg`, the L5 tilt change from neutral. The model anchors to that angle and accumulates lower then upper regional bends. Older firmware still works, but the model explicitly shows “Regional bend only · whole-body lean unavailable”. The model remains illustrative, not measured vertebral curvature.
 
 ## Faults and history
 
@@ -40,3 +42,7 @@ python -m unittest discover -s tests -v
 Tests cover protocol fixtures, fragmented notifications, serialized 20-byte writes, ACK/readback, failures/timeouts, Qt threading, calibration, fault recovery, reconnect, persistence/migration and macOS startup. BLE tests use a mocked radio. Real radio reliability, sensor accuracy, physical alerts and end-to-end latency still require bench validation. Current firmware telemetry is about 1 Hz.
 
 See [desktop protocol details](docs/BLE_INTERFACE.md) and [firmware BLE documentation](../docs/BLE.md).
+
+### Automatic tracking recovery
+
+Firmware `feather-v5-recovery` tolerates transient timing gaps and saturation. Tracking recovering clears automatically and retains saved neutral; buzzing is stopped and alert dwell restarts afterward. Isolated 16–30 ms gaps retain the fixed-rate filter (missed rotation is not reconstructed); repeated or longer gaps and saturation require settling. Continued valid movement does not time out. A sensor with no valid nonsaturated sample for one second still faults. Status includes per-sensor gap, estimated missed-interval, saturation, and recovery counters. Thresholds require physical bench validation.

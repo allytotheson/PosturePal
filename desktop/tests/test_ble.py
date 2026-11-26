@@ -410,6 +410,41 @@ class BleWindowTests(unittest.TestCase):
             ("ble",),
         )
 
+    def test_signed_base_reaches_model_and_clears_on_stale_or_legacy(self):
+        w = self.window
+        self.connect()
+        self.notify("upper_deg=10.00 lower_deg=5.00 buzz=0 base_deg=-30.00\n")
+        self.assertEqual(w.last.base_deg, -30)
+        self.assertEqual(w.spine.base, -30)
+        self.assertEqual((w.spine.upper, w.spine.lower), (10, 5))
+        w.last = replace(w.last, received_at=time.monotonic() - 4)
+        w.check_stale()
+        self.assertIsNone(w.spine.base)
+        self.notify("upper_deg=10.00 lower_deg=5.00 buzz=0 base_deg=30.00\n")
+        self.assertEqual(w.spine.base, 30)
+        self.notify("upper_deg=10.00 lower_deg=5.00 buzz=0\n")
+        self.assertIsNone(w.spine.base)
+
+    def test_motion_recovery_retains_baseline_and_resumes_without_retry(self):
+        w = self.window
+        self.connect()
+        baseline = w.ble.baseline
+        self.notify("upper_deg=18.25 lower_deg=-2.50 buzz=1\n")
+        count = w.samples
+        self.notify("EVENT state=RECOVERING reason=IMU near full-scale\n")
+        self.assertEqual(w.ble.state, "RECOVERING")
+        self.assertEqual(w.ble.baseline, baseline)
+        self.assertIsNone(w.last)
+        self.assertFalse(w.fault_panel.isVisible())
+        self.assertIn("resumes automatically", w.banner.text())
+        self.notify("upper_deg=99 lower_deg=99 buzz=1\n")
+        self.assertEqual(w.samples, count)
+        self.notify("EVENT state=MONITORING reason=movement settled; saved neutral retained\n")
+        self.notify("upper_deg=4 lower_deg=2 buzz=0\n")
+        self.assertEqual(w.samples, count + 1)
+        self.assertEqual(w.ble.baseline, baseline)
+        self.assertEqual(w.last.upper_deg, 4)
+
     def test_pause_resume_calibration_and_disconnect(self):
         w = self.window
         client = self.connect()

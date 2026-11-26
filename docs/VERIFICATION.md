@@ -332,3 +332,13 @@ sketch configuration. Tests verify reversed regional signs/order, fault trace
 replay, a simulated USB write stall attributed to usb=20000, and an external
 20 ms scheduling gap. Feather M4 build passes (107492 bytes flash). No firmware
 was uploaded; real hardware timing behavior remains to be measured.
+
+## Physical mapping correction after wearer confirmation
+
+The wearer confirmed mux 0=upper/T3, 1=middle/T12, 2=lower/L5. This supersedes
+previous entries describing the reversed order. Regional calculations now use
+channel 0 minus 1 for upper and channel 1 minus 2 for lower; base lean uses
+channel 2's calibrated tilt change. Diagnostics and setup instructions match.
+Firmware simulations pass with independent channel-0 and channel-2 movements,
+checking the regional signs and lower-back anchor in actual emitted telemetry.
+Physical hunch appearance still requires verification after upload and calibration.

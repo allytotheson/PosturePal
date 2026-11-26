@@ -1,0 +1,39 @@
+{
+  "status": "complete",
+  "references": [
+    20.0,
+    0.0
+  ],
+  "settings": {
+    "upper_threshold": 15,
+    "lower_threshold": 15,
+    "dwell_ms": 20000,
+    "upper_recovery": 4,
+    "lower_recovery": 4
+  },
+  "baseline": [
+    -2.231,
+    1.403
+  ],
+  "results": {
+    "upper": {
+      "mean_error": -2.0149000000000004,
+      "mae": 2.0149000000000004,
+      "rmse": 2.0150066170280105,
+      "max_error": 2.0799999999999983,
+      "drift": -0.036999999999999034
+    },
+    "lower": {
+      "mean_error": 0.15593333333333334,
+      "mae": 0.2412,
+      "rmse": 0.27278807403061694,
+      "max_error": 0.62,
+      "drift": 0.585
+    },
+    "buzz_samples": 280,
+    "samples": 300
+  },
+  "fixture_fixed": true,
+  "vibration": "Not checked",
+  "notes": "18 degrees upper back"
+}

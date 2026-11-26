@@ -65,9 +65,9 @@ inline bool sagittalTilt(Vec up, double& sagittal) {
   sagittal=std::atan2(-up.x,up.z)*DEG;
   return std::isfinite(sagittal);
 }
+constexpr uint8_t T3=0,T12=1,L5=2; // Physical mux channels: upper, middle, lower.
 inline void regions(const double tilt[3], double out[2]) {
-  // Mux channel order L5,T12,T3 -> anatomical upper and lower regional angles.
-  out[0]=wrap(tilt[2]-tilt[1]); out[1]=wrap(tilt[1]-tilt[0]);
+  out[0]=wrap(tilt[T3]-tilt[T12]); out[1]=wrap(tilt[T12]-tilt[L5]);
 }
 struct Settings {
   double trigger[2]={7.5,7.5}, recovery[2]={4,4};

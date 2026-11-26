@@ -44,6 +44,7 @@ class Frame:
     battery_pct: float | None
     device_status: str
     buzz: bool | None = None
+    base_deg: float | None = None
 
     @classmethod
     def decode(cls, payload: dict, received_at: float):
@@ -85,7 +86,7 @@ class Frame:
             **{
                 k: payload[k]
                 for k in cls.__dataclass_fields__
-                if k not in ("received_at", "buzz")
+                if k not in ("received_at", "buzz", "base_deg")
             },
             received_at=received_at,
         )
@@ -106,12 +107,26 @@ class Dwell:
         return "cue" if (now - self.since) * 1000 >= dwell_ms else "pending"
 
 
-def spine_points(upper, lower):
-    y, z, result = 0.0, 0.0, []
-    for i in range(24):
-        t = i / 23
-        angle = math.radians(lower + upper * max(0, (t - 0.45) / 0.55))
-        y += math.cos(angle) * 0.135
-        z += math.sin(angle) * 0.135
-        result.append((0.0, y, z + 0.095 * math.sin(t * math.tau)))
+def spine_points(upper, lower, base=0.0):
+    """Illustrative sagittal chain: +z forward, +y headward.
+
+    Regional deviations are differences, not absolute segment inclinations.
+    Anchor L5 to its signed neutral-relative tilt, then accumulate lower and
+    upper differences toward T12 and T3. Missing base telemetry uses a fixed
+    L5 reference; it cannot represent whole-trunk lean.
+    """
+    y, z = 0.135, 0.0
+    result = [(0.0, y, z)]
+    for i in range(23):
+        # Endpoint tangents correspond to L5, T12 (i=10), and T3.
+        delta = base + lower * min(i / 10, 1) + upper * max(0, (i - 10) / 12)
+        angle = math.radians(delta)
+        dy = 0.135
+        dz = 0.095 * (math.sin((i + 1) / 23 * math.tau)
+                      - math.sin(i / 23 * math.tau))
+        # Rotate each neutral segment instead of adding a fixed world-space
+        # curve after bending. This preserves lengths and signed rotation.
+        y += dy * math.cos(angle) - dz * math.sin(angle)
+        z += dy * math.sin(angle) + dz * math.cos(angle)
+        result.append((0.0, y, z))
     return result

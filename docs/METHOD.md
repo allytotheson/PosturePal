@@ -75,7 +75,9 @@ bool still = filter.getRestDetected();
 
 No fake magnetometer values, external gyro-bias subtraction, filter recreation on
 each sample, or arbitrary Euler-angle resets are used. `resetState()` is used
-only on hardware initialization/retry. Recalibrating neutral normally preserves
+on hardware initialization/retry and on a sensor whose sample clipped. The latter
+requires automatic movement recovery before readings or alerts resume, while
+retaining the saved neutral angles. Recalibrating neutral normally preserves
 the running filter and its bias estimates. Default precision is double.
 [Official API and units](https://vqf.readthedocs.io/en/latest/ref_cpp.html),
 [official 2.1.2 source](https://github.com/dlaidig/vqf/tree/v2.1.2/vqf/cpp).
@@ -174,8 +176,8 @@ paper's benchmark errors are not demonstrated PosturePal accuracy.
 
 The LSM6DSOX runs gyro and acceleration at nominal 104 Hz. A 1 ms polling schedule
 checks both data-ready flags and reads the contiguous 12-byte gyro/acceleration
-register block with BDU and auto-increment enabled. At ±250°/s the scale is
-8.75 mdps/LSB; at ±2 g it is 0.061 mg/LSB. These raw units are converted to
+register block with BDU and auto-increment enabled. At ±1000°/s the scale is
+35 mdps/LSB; at ±8 g it is 0.244 mg/LSB. These raw units are converted to
 rad/s and m/s². Register configuration and identity are rechecked periodically.
 [ST LSM6DSOX documentation](https://www.st.com/en/mems-and-sensors/lsm6dsox.html).
 

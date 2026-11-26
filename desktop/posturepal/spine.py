@@ -25,11 +25,13 @@ class SpineWidget(QWidget):
         )
         self.yaw, self.pitch, self.zoom = math.pi - 0.08, -0.04, 1.0
         self.upper, self.lower = 0.0, 0.0
+        self.base = None
         self.states = ("aligned", "aligned")
         self.drag = None
 
     def set_posture(self, frame):
         self.upper, self.lower = frame.upper_deg, frame.lower_deg
+        self.base = frame.base_deg
         self.states = frame.upper_state, frame.lower_state
         self.update()
 
@@ -62,7 +64,7 @@ class SpineWidget(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.fillRect(self.rect(), QColor("#f8f8f6"))
-        points = spine_points(self.upper, self.lower)
+        points = spine_points(self.upper, self.lower, self.base or 0.0)
         profile = [
             (0, 0.67),
             (0.12, 0.64),
@@ -305,6 +307,8 @@ class SpineWidget(QWidget):
         )
         p.setPen(QColor("#626973"))
         p.drawText(16, 25, "Spinal column")
+        p.drawText(16, 45, "Signed lean + regional bend" if self.base is not None
+                   else "Regional bend only · whole-body lean unavailable")
         p.drawText(
             self.rect().adjusted(8, 0, -8, -14),
             Qt.AlignmentFlag.AlignBottom | Qt.AlignmentFlag.AlignHCenter,

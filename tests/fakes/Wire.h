@@ -14,6 +14,7 @@ struct TwoWire {
   TwoWire() { motorRegs[0]=0xe0; for(int i=0;i<3;i++)sensorRegs[i][15]=0x6c; }
   uint32_t clockHz=100000;
   uint32_t motorAccesses=0;
+  bool requireMotorEnable=false;
   void begin() {clockHz=100000;}
   void setClock(uint32_t hz) {clockHz=hz;}
   void beginTransmission(uint8_t a) {addr=a;tx.clear();}
@@ -26,7 +27,8 @@ struct TwoWire {
       return 0;
     }
     // DRV is upstream; only the three 0x6A IMUs depend on mux selection.
-    if(addr==0x5a) { if(motorNack)return 2; }
+    if(addr==0x5a) { if(motorNack)return 2;
+      if(requireMotorEnable&&(fakeGpio().mode[5]!=OUTPUT||digitalRead(5)!=HIGH||fakeUs-fakeGpio().changed[5]<2000))return 2; }
     else if(addr!=0x6a||channel>=3||sensorNack[channel])return 2;
     reg=tx[0];
     if(tx.size()==2) {
@@ -46,9 +48,9 @@ struct TwoWire {
       else if(reg==0x22&&n==12) {
         lastSample[channel]=fakeUs/9615;
         double radians=angle[channel]*3.141592653589793/180;
-        put(rx,2,(gyroY[channel]+gyroBiasY[channel])/0.00875);
-        put(rx,6,-std::sin(radians)/0.000061);
-        put(rx,10,std::cos(radians)/0.000061);
+        put(rx,2,(gyroY[channel]+gyroBiasY[channel])/0.035);
+        put(rx,6,-std::sin(radians)/0.000244);
+        put(rx,10,std::cos(radians)/0.000244);
         if(rawAccelX[channel])put(rx,6,rawAccelX[channel]);
         if(rawGyroX[channel])put(rx,0,rawGyroX[channel]);
       } else for(size_t i=0;i<n;i++)rx[i]=sensorRegs[channel][uint8_t(reg+i)];

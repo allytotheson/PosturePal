@@ -26,6 +26,7 @@
 
 namespace {
 constexpr uint8_t ADDR[3]={0x6a,0x6a,0x6a}; // Separate mux channels isolate identical addresses.
+constexpr uint8_t MOTOR_ENABLE_PIN=5; // Feather D5 -> PCB DRV_EN (not raw nRF GPIO 5).
 constexpr uint8_t MOTOR_RTP=127; // Full positive signed RTP, bounded by explicit OD_CLAMP below.
 constexpr uint8_t MOTOR_OD_CLAMP=138; // ERM open-loop: 0.02159 V/count -> nominal 2.979 V.
 constexpr double G=9.80665, TS=1.0/104.0;
@@ -35,11 +36,12 @@ VQFParams filterParameters() {
   p.tauAcc=1.0; // Stronger gravity correction; more sensitive to linear acceleration.
   return p; // Rest AND motion bias estimation remain enabled.
 }
-enum class State { SETTLING,CALIBRATING,MONITORING,ALERT,PAUSED,FAULT };
+enum class State { SETTLING,CALIBRATING,MONITORING,ALERT,PAUSED,RECOVERING,FAULT };
 const char* stateName(State s) {
   switch(s) {
     case State::SETTLING:return "SETTLING"; case State::CALIBRATING:return "CALIBRATING";
     case State::MONITORING:return "MONITORING"; case State::ALERT:return "ALERT";
+    case State::RECOVERING:return "RECOVERING";
     case State::PAUSED:return "PAUSED"; default:return "FAULT";
   }
 }
@@ -84,6 +86,12 @@ class PosturePal {
   pp::Calibration calibration;
   Logger log;
   State state=State::PAUSED;
+  State recoveryReturn=State::PAUSED;
+  bool usable[3]={},recoveryQuiet=false;
+  uint32_t lastClipped=0,quietSince=0;
+  bool quickRecovery=false; unsigned goodFrames=0;
+  uint32_t validStamp[3]={}, gaps[3]={}, missed[3]={}, clipped[3]={}, recoveries[3]={};
+
   bool mountConfigured=false,mountOK=false,baselineValid=false,geometryValid=false;
   uint32_t busHz=400000; // Diagnostic selection; default remains 400 kHz.
   bool motorEnabled=true; // Explicit sensor-only mode is RAM-only; hardware mode stays the default.
@@ -143,8 +151,8 @@ class PosturePal {
   }
   bool imuConfig(uint8_t i) {
     return bus.select(i) && bus.verify(ADDR[i],0x0f,0x6c) &&
-      bus.verify(ADDR[i],0x10,0x40) && // CTRL1_XL: 104 Hz, +/-2g, LPF2 disabled
-      bus.verify(ADDR[i],0x11,0x40) && // CTRL2_G: 104 Hz, +/-250 dps
+      bus.verify(ADDR[i],0x10,0x4c) && // CTRL1_XL: 104 Hz, +/-8g, LPF2 disabled
+      bus.verify(ADDR[i],0x11,0x48) && // CTRL2_G: 104 Hz, +/-1000 dps
       bus.verify(ADDR[i],0x12,0x44,0x47); // BDU, IF_INC; no boot/reset
   }
   void beginCalibration() {
@@ -155,11 +163,17 @@ class PosturePal {
     transition(State::SETTLING,"hold neutral; 3 s settle, then 2 s continuously still");
   }
   bool initialize() {
+    // Enable the upstream driver before any register access, including stop().
+    // Configure the output latch first; sensor-only mode holds the hardware off.
+    digitalWrite(MOTOR_ENABLE_PIN,motorEnabled?HIGH:LOW);
+    pinMode(MOTOR_ENABLE_PIN,OUTPUT);
+    if(motorEnabled) delay(2); // Allow enable/startup to settle before I2C access.
     baselineValid=false; geometryValid=false; alerts.reset(); calibration.reset();
     pendingTrace=TRACE_DEPTH;
     traceHead=loopTraceCount=tracePending=0; traceFrozen=false; previousTick=0;
     for(uint8_t i=0;i<3;i++) {
-      have[i]=newSample[i]=rest[i]=false; stamp[i]=samples[i]=maxGap[i]=0;
+      validStamp[i]=micros();
+      have[i]=newSample[i]=rest[i]=usable[i]=false; stamp[i]=samples[i]=maxGap[i]=0;
       maxNotReadyAge[i]=0;lastNotReady[i]=0;
       traceNext[i]=traceCount[i]=0;
       filters[i].resetState();
@@ -188,8 +202,8 @@ class PosturePal {
         char reason[100];snprintf(reason,sizeof(reason),"IMU init failed channel=%u addr=0x%02X; use scan",unsigned(i),unsigned(ADDR[i]));
         fault(reason); return false;
       }
-      imu[i].setAccelRange(LSM6DS_ACCEL_RANGE_2_G);
-      imu[i].setGyroRange(LSM6DS_GYRO_RANGE_250_DPS);
+      imu[i].setAccelRange(LSM6DS_ACCEL_RANGE_8_G);
+      imu[i].setGyroRange(LSM6DS_GYRO_RANGE_1000_DPS);
       imu[i].setAccelDataRate(LSM6DS_RATE_104_HZ);
       imu[i].setGyroDataRate(LSM6DS_RATE_104_HZ);
       if(!bus.writeVerify(ADDR[i],0x12,0x44)||!imuConfig(i)) {
@@ -228,6 +242,18 @@ class PosturePal {
     char reason[100];snprintf(reason,sizeof(reason),"%s imu=%u channel=%u",message,unsigned(i),unsigned(i));
     fault(reason);return false;
   }
+  bool recover(uint8_t i,const char* reason,bool quick) {
+    if(state!=State::RECOVERING) {
+      recoveryReturn=state==State::ALERT?State::MONITORING:state;
+      if(!stopOrFault()) return false;
+      alerts.reset();calibration.reset();geometryValid=false;
+      quickRecovery=quick;goodFrames=0;++recoveries[i];
+      transition(State::RECOVERING,reason);
+    } else if(!quick || goodFrames>0) quickRecovery=false;
+    if(!quickRecovery) {filters[i].resetState();usable[i]=false;}
+    lastClipped=millis();recoveryQuiet=false;goodFrames=0;
+    return true;
+  }
   bool acquire(uint8_t i) {
     uint32_t start=micros();
     if(!bus.select(i)) {recordPoll(i,start,0xff,2);return acquisitionFault(i,"mux select failed during sampling");}
@@ -240,7 +266,9 @@ class PosturePal {
       lastNotReady[i]=ready;
       uint32_t age=have[i]?now-stamp[i]:0;
       if(age>maxNotReadyAge[i])maxNotReadyAge[i]=age;
-      if(pp::elapsed(now,have[i]?stamp[i]:bootUs,pp::STALE_US)) return acquisitionFault(i,"IMU stale/data-ready timeout");
+      if(pp::elapsed(now,validStamp[i],1000000)) return acquisitionFault(i,"IMU valid-data timeout");
+      if(have[i] && age>=pp::STALE_US && state!=State::RECOVERING)
+        return recover(i,"sensor readings delayed",false);
       return true;
     }
     uint8_t bytes[12];
@@ -253,7 +281,9 @@ class PosturePal {
       char reason[100];
       snprintf(reason,sizeof(reason),"IMU gap imu=%u gap_us=%lu limit_us=%lu tick_gap_us=%lu",unsigned(i),
         (unsigned long)(now-stamp[i]),(unsigned long)pp::GAP_US,(unsigned long)lastTickGap);
-      fault(reason); return false;
+      ++gaps[i];missed[i]+=(now-stamp[i])/9615>0?(now-stamp[i])/9615-1:0;
+      bool quick=now-stamp[i]<=30000 && state!=State::RECOVERING;
+      if(!recover(i,reason,quick)) return false;
     }
     if(have[i] && now-stamp[i]>maxGap[i]) maxGap[i]=now-stamp[i];
     vqf_real_t gyr[3],acc[3];
@@ -264,28 +294,64 @@ class PosturePal {
         char reason[100];
         snprintf(reason,sizeof(reason),"IMU near full-scale imu=%u channel=%u source=%s axis=%c raw=%d limit=32000",
           unsigned(i),unsigned(i),gyro?"gyro":"accel",char('X'+j),int(gyro?g:a));
-        fault(reason); return false;
+        // Do not integrate clipped motion or invent a replacement sample.
+        ++clipped[i];
+        if(pp::elapsed(now,validStamp[i],1000000)) return acquisitionFault(i,"IMU valid-data timeout");
+        if(state!=State::RECOVERING || quickRecovery) {
+          if(!recover(i,reason,false)) return false;
+        }
+        lastClipped=millis();recoveryQuiet=false;usable[i]=false;
+        stamp[i]=now;have[i]=newSample[i]=true;++samples[i];
+        return true;
       }
-      gyr[j]=g*0.00875/pp::DEG; // +/-250 dps: 8.75 mdps/LSB -> rad/s
-      acc[j]=a*0.000061*G;     // +/-2g: 0.061 mg/LSB -> m/s^2
+      gyr[j]=g*0.035/pp::DEG; // +/-1000 dps: 35 mdps/LSB -> rad/s
+      acc[j]=a*0.000244*G;    // +/-8g: 0.244 mg/LSB -> m/s^2
     }
     accelerationNorm[i]=std::sqrt(acc[0]*acc[0]+acc[1]*acc[1]+acc[2]*acc[2]);
     angularSpeedDps[i]=std::sqrt(double(gyr[0])*gyr[0]+double(gyr[1])*gyr[1]+double(gyr[2])*gyr[2])*pp::DEG;
     if(accelerationNorm[i]<0.1*G) { fault("near-zero acceleration / free fall"); return false; }
     measuredUp[i]={acc[0]/accelerationNorm[i],acc[1]/accelerationNorm[i],acc[2]/accelerationNorm[i]};
     uint32_t filterStart=micros();
+    // Fixed-rate VQF: integrate this sample once; missing motion is not extrapolated.
     filters[i].update(gyr,acc);
     uint32_t filterUs=micros()-filterStart; if(filterUs>maxFilterUs) maxFilterUs=filterUs;
     rest[i]=filters[i].getRestDetected();
     vqf_real_t q[4]; filters[i].getQuat6D(q);
     if(!pp::upFromQuaternion(q,alignment[i],up[i])) { fault("invalid filter quaternion"); return false; }
+    validStamp[i]=now;usable[i]=true;
     stamp[i]=now; have[i]=newSample[i]=true; ++samples[i];
     return true;
   }
   void evaluate() {
     uint32_t now=millis();
+    for(uint8_t i=0;i<3;++i) {
+      if(have[i] && pp::elapsed(micros(),stamp[i],pp::STALE_US) && state!=State::RECOVERING) {
+        if(!recover(i,"sensor readings delayed",false)) return;
+      }
+    }
     if(!newSample[0]||!newSample[1]||!newSample[2]) return;
-    if(!pp::freshFrame(micros(),stamp,skew)) { fault("stale/skewed regional frame"); return; }
+    if(!pp::freshFrame(micros(),stamp,skew)) {
+      if(state!=State::RECOVERING) recover(0,"stale/skewed regional frame",true);
+      goodFrames=0;return;
+    }
+    if(state==State::RECOVERING) {
+      bool quiet=pp::elapsed(now,lastClipped,3000);
+      for(uint8_t i=0;i<3;i++) {
+        quiet=quiet&&usable[i]&&angularSpeedDps[i]<=5&&std::fabs(accelerationNorm[i]-G)<=0.10*G;
+        // Confirm the restarted filter agrees with measured gravity (within 2 degrees).
+        pp::Vec gravity=alignment[i].apply(measuredUp[i]);
+        quiet=quiet&&(up[i].x*gravity.x+up[i].y*gravity.y+up[i].z*gravity.z>=0.999390827);
+      }
+      if(!quiet) recoveryQuiet=false;
+      else if(!recoveryQuiet) {recoveryQuiet=true;quietSince=now;}
+      bool recovered=quickRecovery ? ++goodFrames>=3 : recoveryQuiet&&pp::elapsed(now,quietSince,2000);
+      if(!recovered) {
+        for(uint8_t i=0;i<3;i++) newSample[i]=false;
+        return;
+      }
+      if(recoveryReturn==State::SETTLING||recoveryReturn==State::CALIBRATING) beginCalibration();
+      else transition(recoveryReturn,"movement settled; saved neutral retained");
+    }
     geometryValid=true;
     for(uint8_t i=0;i<3;i++) {
       newSample[i]=false;
@@ -304,8 +370,8 @@ class PosturePal {
       bool still=true;
       // VQF's bias-estimator rest flag is deliberately strict; do not use it as
       // a wearable calibration gate. Use explicit motion/gravity limits instead.
-      const char* motionReason[3]={"lower sensor moving too quickly","middle sensor moving too quickly","upper sensor moving too quickly"};
-      const char* accelReason[3]={"lower sensor acceleration not steady","middle sensor acceleration not steady","upper sensor acceleration not steady"};
+      const char* motionReason[3]={"upper sensor moving too quickly","middle sensor moving too quickly","lower sensor moving too quickly"};
+      const char* accelReason[3]={"upper sensor acceleration not steady","middle sensor acceleration not steady","lower sensor acceleration not steady"};
       for(uint8_t i=0;i<3;i++) {
         if(angularSpeedDps[i]>5.0) { still=false;calWaitReason=motionReason[i];break; }
         if(std::fabs(accelerationNorm[i]-G)>0.10*G) { still=false;calWaitReason=accelReason[i];break; }
@@ -332,10 +398,12 @@ class PosturePal {
     }
   }
   void status() {
-    log.line("POSTUREPAL firmware=feather-v4-timing calibration=3s-settle+2s-still vqf_bits=%u",unsigned(sizeof(vqf_real_t)*8));
+    log.line("POSTUREPAL firmware=feather-v5-recovery calibration=3s-settle+2s-still vqf_bits=%u",unsigned(sizeof(vqf_real_t)*8));
     log.line("PROTOCOL version=1 transport=newline-ascii");
     log.line("BUS_CONFIG hz=%lu",(unsigned long)busHz);
-    log.line("MAPPING imu0=L5 imu1=T12 imu2=T3 trace_frozen=%d log_dropped=%lu",traceFrozen,(unsigned long)log.dropped);
+    log.line("MAPPING imu0=T3 imu1=T12 imu2=L5 trace_frozen=%d log_dropped=%lu",traceFrozen,(unsigned long)log.dropped);
+    for(unsigned i=0;i<3;++i) log.line("RECOVERY imu=%u gaps=%lu estimated_missed=%lu saturated=%lu episodes=%lu",i,(unsigned long)gaps[i],(unsigned long)missed[i],(unsigned long)clipped[i],(unsigned long)recoveries[i]);
+    log.line("IMU_RANGE accel_g=8 gyro_dps=1000 recovery=automatic baseline=retained");
     log.line("FILTER tau_acc_s=1.0 baseline=fixed; use sense for gravity comparison");
     log.line("CAL_INFO gate=gyro-and-gravity max_speed_dps=5 max_accel_error_percent=10 max_sway_deg=2 last_blocker=%s",calWaitReason);
     log.line("TIMING max_loop_us=%lu max_filter_us=%lu max_diag_us=%lu max_command_us=%lu gap_limit_us=%lu",
@@ -349,6 +417,7 @@ class PosturePal {
       stateName(state),mountConfigured,mountOK,baselineValid,geometryValid,faultMessage);
     log.line("MOTOR buzz=%d motor=%s enabled=%d",motorEnabled?motor.requested:alerts.alert,
       !motorEnabled?"DISABLED":motor.confirmed==pp::MotorConfirmation::UNKNOWN?"UNKNOWN":motor.confirmed==pp::MotorConfirmation::ON?"ON_REG":"OFF_REG",motorEnabled);
+    log.line("MOTOR_ENABLE pin=D5 level=%d",digitalRead(MOTOR_ENABLE_PIN));
     log.line("ACTUATOR Adafruit_1201 ERM open-loop signed-RTP; OD_CLAMP=%u full_scale_nominal_v=2.979 supply_compensation=on",MOTOR_OD_CLAMP);
     log.line("SETTINGS trigger=%.2f,%.2f recovery=%.2f,%.2f duration_ms=%lu motor_rtp=%u (TUNING VALUES)",
       settings.trigger[0],settings.trigger[1],settings.recovery[0],settings.recovery[1],
@@ -417,6 +486,13 @@ class PosturePal {
     }
     if(count==1&&!strcmp(tokens[0],"retry")) { strcpy(faultMessage,"none"); initialize(); return; }
     if(state==State::FAULT) { log.line("ERR FAULT latched; use retry after correcting cause"); return; }
+    if(state==State::RECOVERING) {
+      if(count==1&&!strcmp(tokens[0],"pause")) {
+        recoveryReturn=State::PAUSED;
+        log.line("ACK pause; will remain paused after movement recovery");return;
+      }
+      log.line("ERR movement recovery in progress; hold still, or pause");return;
+    }
     if(!strcmp(tokens[0],"set")) {
       pp::Settings next;
       if(!pp::parseSettings(tokens,count,next)) { log.line("ERR set: finite degrees 0 < recovery < trigger <=90; integer duration 1..3600000 ms"); return; }
@@ -479,7 +555,8 @@ class PosturePal {
     if(!baselineValid||!geometryValid||!pp::elapsed(now,lastDiag,1000)) return;
     lastDiag=now;
     // Command flag, not a physical vibration measurement. Faults are reported separately.
-    log.line("upper_deg=%.2f lower_deg=%.2f buzz=%d",deviation[0],deviation[1],motorEnabled?motor.requested:alerts.alert);
+    // Regional differences omit common lean; send the L5 anchor from the same sample.
+    log.line("upper_deg=%.2f lower_deg=%.2f buzz=%d base_deg=%.2f",deviation[0],deviation[1],motorEnabled?motor.requested:alerts.alert,pp::wrap(tilt[pp::L5]-sensorNeutral[pp::L5]));
   }
 
   void senseDiagnostics() {
@@ -489,7 +566,7 @@ class PosturePal {
     bool projected=have[i]&&pp::sagittalTilt(alignment[i].apply(measuredUp[i]),gravityTilt);
     bool quiet=projected&&std::fabs(accelerationNorm[i]-G)<=0.10*G&&angularSpeedDps[i]<=5;
     uint32_t runtime=micros()-bootUs;
-    const char* names[3]={"L5","T12","T3"};
+    const char* names[3]={"T3","T12","L5"};
     log.line("SENSE imu=%u site=%s valid=%d neutral_valid=%d vqf_deg=%.2f neutral_delta_deg=%.2f gravity_deg=%.2f gravity_quiet=%d filter_minus_gravity_deg=%.2f gyro_dps=%.2f rest=%d mean_hz=%.1f",
       unsigned(i),names[i],have[i]&&geometryValid&&state!=State::FAULT,baselineValid,
       tilt[i],baselineValid?pp::wrap(tilt[i]-sensorNeutral[i]):0,gravityTilt,quiet,
@@ -578,6 +655,7 @@ public:
     } else if(pp::elapsed(millis(),lastMotor,250)) {
       lastMotor=millis(); if(motorEnabled) motor.stop(); // Remain latched FAULT even if shutdown succeeds.
     }
+
     uint32_t diagStart=micros();
     diagnostics();
     senseDiagnostics();

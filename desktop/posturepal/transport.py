@@ -240,7 +240,13 @@ class BleakTransport:
                 for cls in (ProtocolVersion, DeviceState, Readback, Baseline)
             )
 
-        await self._exchange("status", collect)
+        try:
+            await self._exchange("status", collect)
+        except TimeoutError as exc:
+            expected = (ProtocolVersion, DeviceState, Readback, Baseline)
+            missing = ", ".join(cls.__name__ for cls in expected if cls not in received)
+            present = ", ".join(cls.__name__ for cls in received) or "none"
+            raise TimeoutError(f"Firmware status timed out. Received: {present}. Missing: {missing}.") from exc
         return received
 
     async def _run(self, operation):
@@ -479,6 +485,7 @@ class BluetoothTransport(QObject):
                     None,
                     self.state.lower(),
                     event.buzz,
+                    event.base_deg,
                 )
             )
             self.sequence += 1

@@ -10,7 +10,7 @@ SERVICE_UUID = "6e400001-b5a3-f393-e0a9-e50e24dcca9e"
 RX_UUID = "6e400002-b5a3-f393-e0a9-e50e24dcca9e"
 TX_UUID = "6e400003-b5a3-f393-e0a9-e50e24dcca9e"
 NUMBER = r"(-?\d+(?:\.\d+)?)"
-STATES = "SETTLING|CALIBRATING|MONITORING|ALERT|PAUSED|FAULT"
+STATES = "SETTLING|CALIBRATING|MONITORING|ALERT|PAUSED|RECOVERING|FAULT"
 
 
 @dataclass(frozen=True)
@@ -19,6 +19,7 @@ class Reading:
     lower: float
     buzz: bool
     received_at: float
+    base_deg: float | None = None
 
 
 @dataclass(frozen=True)
@@ -93,13 +94,15 @@ class FirmwareCodec:
     @staticmethod
     def parse(line, received_at):
         match = re.fullmatch(
-            rf"upper_deg={NUMBER} lower_deg={NUMBER} buzz=([01])", line
+            rf"upper_deg={NUMBER} lower_deg={NUMBER} buzz=([01])(?: base_deg={NUMBER})?", line
         )
         if match:
             upper, lower = map(float, match.group(1, 2))
-            if not all(math.isfinite(x) and abs(x) <= 180 for x in (upper, lower)):
+            base = float(match[4]) if match[4] is not None else None
+            angles = (upper, lower) if base is None else (upper, lower, base)
+            if not all(math.isfinite(x) and abs(x) <= 180 for x in angles):
                 raise ValueError("Firmware angle outside ±180 degrees")
-            return Reading(upper, lower, match[3] == "1", received_at)
+            return Reading(upper, lower, match[3] == "1", received_at, base)
         match = re.fullmatch(rf"(?:EVENT|STATUS) state=({STATES}) (.*)", line)
         if match:
             return DeviceState(match[1], match[2])

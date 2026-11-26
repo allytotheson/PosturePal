@@ -764,6 +764,7 @@ class Window(QMainWindow):
         for state in self.state_labels:
             state.setText("No current reading")
         self.spine.upper = self.spine.lower = 0
+        self.spine.base = None
         self.spine.states = ("unknown", "unknown")
         self.spine.update()
         self.source_label.setText("BLE vest" if self.connected else "Offline")
@@ -774,7 +775,7 @@ class Window(QMainWindow):
         idle = not self.ble.busy
         ready = self.connected and idle
         faulted = self.ble.state == "FAULT"
-        functional = ready and not faulted
+        functional = ready and not faulted and self.ble.state != "RECOVERING"
         self.fault_panel.setVisible(faulted)
         self.retry_button.setEnabled(ready and self.pending is None)
         self.scan_button.setEnabled(not self.connected and idle)
@@ -903,6 +904,16 @@ class Window(QMainWindow):
             self.device_status.setText(f"State: {event.state} · {event.detail}")
             if event.state == "FAULT":
                 self.show_ble_fault()
+            elif event.state == "RECOVERING":
+                self.last = None
+                self.clear_live("Tracking recovering · monitoring resumes automatically")
+                self.baseline_label.setText("Neutral calibration retained · tracking recovering" if all(v is not None for v in self.ble.baseline) else "Tracking recovering · calibration incomplete")
+            elif event.state in ("MONITORING", "ALERT"):
+                baseline = self.ble.baseline
+                if all(value is not None for value in baseline):
+                    self.baseline_label.setText(
+                        f"Firmware baseline: {baseline[0]:.3f}° / {baseline[1]:.3f}°"
+                    )
             elif event.state not in ("MONITORING", "ALERT"):
                 self.last = None
                 self.clear_live(f"{event.state.title()} · {event.detail}")

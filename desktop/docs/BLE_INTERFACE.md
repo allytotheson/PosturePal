@@ -36,7 +36,7 @@ Only `ACK settings applied; regional timers reset` followed by matching `SETTING
 
 An active BLE connection can carry a firmware FAULT with no angle samples. Preserve the specific `EVENT ... reason=` or `STATUS ... fault=` text even if a later command returns the generic `ERR FAULT latched`. The app displays that cause in a persistent fault panel, clears live samples/baseline, and disables calibration, pause/resume and settings while faulted. Attaching to an already-faulted device shows this panel immediately after status reconciliation.
 
-The explicit **Retry device after correcting cause** button sends `retry` once. It does not assume recovery: subsequent firmware state determines whether the panel remains visible, calibration starts or readings resume. Diagnostic/status queries and disconnect remain available. `IMU near full-scale imu=0 channel=0 source=gyro axis=Y raw=32761 limit=32000` means firmware rejected that sensor value at its configured range guard; the message alone cannot establish whether actual motion, the sensor, wiring/power or a readout problem caused it. Correct the source of invalid readings and retry; investigate repeated faults while stationary with the hardware/firmware owner.
+The explicit **Retry device after correcting cause** button sends `retry` once. It does not assume recovery: subsequent firmware state determines whether the panel remains visible, calibration starts or readings resume. Diagnostic/status queries and disconnect remain available. `IMU near full-scale imu=0 channel=0 source=gyro axis=Y raw=32761 limit=32000` means firmware rejected that sensor value at its configured range guard; the message alone cannot establish whether actual motion, the sensor, wiring/power or a readout problem caused it. Current firmware enters RECOVERING for brief clipping; older firmware latched FAULT. Persistent recovery failure still requires correcting the cause and retrying.
 
 ## History and verification
 
@@ -45,3 +45,24 @@ Simulator and BLE modes have separate source-labeled sessions. BLE samples store
 Tests cover firmware text fixtures at every fragment split, multiple lines per notification, invalid/oversized responses, protocol mismatch, command limits, 20-byte writes, spacing/serialization, ACK/readback, rejection/timeout, failed writes, reconnect and notification startup failure. Qt tests exercise scanning, source changes, the actual worker thread, live readings, state/calibration controls, stale data, disconnect, persistence and migration using a mocked radio.
 
 Hardware validation remains required: flash the BLE-capable nRF52840 build (the Feather M4 is USB-only), allow the app/terminal Bluetooth permission, verify discovery and connection, compare BLE/USB readings, confirm mounting/calibration, test pause/resume and settings, disconnect/reconnect and verify continued on-device monitoring. Real radio reliability, physical vibration, sensor accuracy and end-to-end latency are not established by mock tests.
+
+## Signed lean telemetry
+
+Current firmware appends `base_deg` to the existing reading on the same line,
+for example `upper_deg=10.00 lower_deg=5.00 buzz=0 base_deg=-30.00`.
+It is the signed, wrapped L5 sagittal tilt change from calibrated neutral,
+computed from the same sample as the regional deviations. Positive is forward.
+The display uses L5=`base_deg`, T12=`base_deg + lower_deg`, and
+T3=`base_deg + lower_deg + upper_deg`, interpolating between these anchors.
+Legacy readings without `base_deg` remain accepted, with an explicit regional-only
+view. Clients using strict reading patterns must accept the optional suffix before
+upgrading firmware. Alert logic and the one-second telemetry interval are unchanged.
+
+## Temporary movement recovery
+
+`EVENT state=RECOVERING reason=...` suspends live samples and haptics without
+invalidating a saved baseline. The desktop clears the model, retains its baseline
+and history, and displays “Rapid movement · hold still; monitoring resumes
+automatically”. Normal readings resume after the firmware reports MONITORING.
+No retry or calibration command is sent automatically. A recovery timeout reports
+FAULT and uses the existing fault workflow.

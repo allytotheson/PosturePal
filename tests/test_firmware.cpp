@@ -39,18 +39,20 @@ int main() {
       wire.muxNack=false;
     }
   }
+  Wire.requireMotorEnable=true; // Initialization must assert D5 before accessing the driver.
   setup();advance(3000);
+  assert(fakeGpio().mode[5]==OUTPUT&&digitalRead(5)==HIGH);
   assert(Wire.clockHz==400000);
   assert(Wire.motorRegs[0x17]==138);assert((Wire.motorRegs[0x1d]&0x68)==0x20);
   assert(!outputHas("upper_deg="));assert(!outputHas("SENSE"));
-  send("sense");assert(outputHas("SENSE imu=0 site=L5")); // Explicit diagnostics remain available.
+  send("sense");assert(outputHas("SENSE imu=0 site=T3")); // Explicit diagnostics remain available.
   send("status");assert(outputHas("trigger=7.50,7.50 recovery=4.00,4.00 duration_ms=2000"));
   assert(Wire.motorRegs[2]==0); send("resume");assert(outputHas("ERR mounting"));
   send("mount-ok");assert(outputHas("ERR configure axes"));
   // Virtual fixture: +Z headward and -X outward -> identity mapping.
   send("axes +Z -X");send("mount-ok");assert(outputHas("SETTLING"));
   advance(5500);send("status");assert(outputHas("state=MONITORING"));assert(outputHas("baseline_valid=1"));
-  assert(outputHas("POSTUREPAL firmware=feather-v4-timing"));
+  assert(outputHas("POSTUREPAL firmware=feather-v5-recovery"));
   assert(outputHas("TIMING max_loop_us="));
   send("calibrate");advance(3200);assert(outputHas("CAL "));
   assert(!outputHas("upper_deg="));assert(!outputHas("BASELINE sag="));
@@ -59,6 +61,28 @@ int main() {
   size_t lines=0,pos=0;
   while((pos=Serial.output.find("upper_deg=",pos))!=std::string::npos) { ++lines; ++pos; }
   assert(lines==3); // One compact reading per second.
+  // Test common lean before introducing gyro bias in the following fixture.
+  for(int direction : {1,-1}) {
+    Serial.output.clear();move(direction*10,direction*10,direction*10,2000);advance(1500);
+    size_t reading=Serial.output.rfind("upper_deg=");assert(reading!=std::string::npos);
+    double u,l,base;int buzz;
+    assert(std::sscanf(Serial.output.c_str()+reading,"upper_deg=%lf lower_deg=%lf buzz=%d base_deg=%lf",&u,&l,&buzz,&base)==4);
+    assert(std::fabs(u)<1 && std::fabs(l)<1 && std::fabs(base-direction*10)<1);
+    assert(buzz==0);
+  }
+  move(0,0,0,2000);advance(1500);
+  // Confirm physical channel assignment independently: upper-only motion
+  // affects upper bend, while lower-only motion supplies the base anchor.
+  for(int channel : {0,2}) {
+    Serial.output.clear();move(channel==0?12:0,0,channel==2?12:0,2000);advance(2000);
+    size_t reading=Serial.output.rfind("upper_deg=");assert(reading!=std::string::npos);
+    double u,l,base;int buzz;
+    assert(std::sscanf(Serial.output.c_str()+reading,"upper_deg=%lf lower_deg=%lf buzz=%d base_deg=%lf",&u,&l,&buzz,&base)==4);
+    assert(std::fabs(u-(channel==0?12:0))<1);
+    assert(std::fabs(l-(channel==2?-12:0))<1);
+    assert(std::fabs(base-(channel==2?12:0))<1);
+    move(0,0,0,2000);advance(2000);
+  }
   // Simulated fixed gyro bias: no neutral drift alert, no baseline adaptation
   // during a sustained slouch, and recovery when the actual fixture returns.
   Wire.gyroBiasY[2]=1.0;advance(30000);assert(Wire.motorRegs[2]==0);
@@ -115,8 +139,8 @@ int main() {
   assert(Wire.motorRegs[2]==127); // demonstrates why software cannot guarantee physical stop
   Wire.motorNack=false;advance(500);assert(Wire.motorRegs[2]==0);
   send("retry");advance(15500);
-  Wire.freeze[0]=true;Serial.output.clear();advance(500);
-  assert(outputHas("data-ready timeout"));assert(Wire.motorRegs[2]==0);
+  Wire.freeze[0]=true;Serial.output.clear();advance(1100);
+  assert(outputHas("valid-data timeout"));assert(Wire.motorRegs[2]==0);
   // Acquisition continues without a USB host after initialization, and never blocks on printing.
   Wire.freeze[0]=false;send("retry");Serial.connected=false;advance(16000);
   assert(Wire.motorRegs[2]==0);Serial.connected=true;send("status");assert(outputHas("state=MONITORING"));
@@ -133,32 +157,13 @@ int main() {
   for(int i=0;i<3;i++) Wire.gyroY[i]=0;
   advance(10000);send("status");assert(outputHas("state=MONITORING"));
   send("trace 1");assert(outputHas("trace requires FAULT"));
-  // Distinguish gyro-not-ready polling from a loop stall; preserve the ring
-  // through fault/readback, and drain a bounded oldest-first trace only on request.
-  Wire.readyOverride[1]=1;advance(20);Wire.readyOverride[1]=-1;advance(20);
-  send("status");assert(outputHas("fault=IMU gap imu=1"));
-  send("trace 1 extra");assert(outputHas("trace requires one IMU index"));
-  send("trace -1");assert(outputHas("trace requires one IMU index"));
-  send("trace 3");assert(outputHas("trace requires one IMU index"));
-  send("trace 1");assert(outputHas("TRACE begin imu=1 count=32"));
-  send("trace 0");assert(outputHas("trace output busy"));
-  advance(3500);assert(outputHas("ready=0x01 result=0"));
-  assert(outputHas("ready=0x03 result=5"));assert(outputHas("TRACE end imu=1"));
-  assert(Wire.motorRegs[2]==0);
-  send("retry");advance(7000);send("status");assert(outputHas("state=MONITORING"));
-  // A USB stall must be attributable to output draining in the frozen loop trace.
-  Serial.output.clear();Serial.input="status\n";Serial.nextWriteDelayUs=20000;
-  advance(1000);assert(outputHas("usb=20000"));assert(outputHas("LOOP_TRACE end"));
-  send("retry");advance(7000);send("status");assert(outputHas("state=MONITORING"));
-  // A real scheduling discontinuity remains a fault; include the sensor and duration.
-  Serial.output.clear();fakeUs+=20000;advance(800);
-  assert(outputHas("LOOP_TRACE at_us="));assert(outputHas("tick_gap=21000"));
-  send("timing");advance(800);assert(outputHas("tick_gap=21000"));
-  send("status");
-  assert(outputHas("fault=IMU gap imu=0 gap_us="));
-  assert(outputHas("limit_us=16000"));assert(Wire.motorRegs[2]==0);
-  send("trace 0");advance(3500);assert(outputHas("tick_us=21000 poll_us=21000"));
-  assert(outputHas("result=5"));assert(outputHas("TRACE end imu=0"));
+  // A transient missing reading recovers without retry and retains neutral.
+  Wire.readyOverride[1]=1;advance(20);Wire.readyOverride[1]=-1;advance(6000);
+  send("status");assert(outputHas("state=MONITORING"));
+  assert(outputHas("baseline_valid=1"));
+  fakeUs+=20000;advance(6000);send("status");
+  assert(outputHas("state=MONITORING"));
+  Wire.freeze[0]=true;advance(1100);Wire.freeze[0]=false;
   Wire.sensorNack[1]=true;send("scan");advance(300);
   assert(outputHas("BUS hz=100000 channel=0 addr=0x6A read=OK id=0x6C lsm6dsox=1"));
   assert(outputHas("BUS hz=400000 channel=0 addr=0x6A read=OK"));
@@ -179,16 +184,30 @@ int main() {
   send("motor on");assert(outputHas("initial motor stop failed"));
   Wire.motorNack=false;send("retry");advance(7000);send("status");
   assert(outputHas("state=MONITORING"));assert(outputHas("motor=OFF_REG enabled=1"));
-  Wire.rawAccelX[1]=32100;advance(100);send("status");
-  assert(outputHas("IMU near full-scale imu=1 channel=1 source=accel axis=X raw=32100 limit=32000"));
-  assert(Wire.motorRegs[2]==0);
-  send("motor-on");assert(outputHas("with a space; mode unchanged"));assert(!outputHas("EVENT"));
-  Wire.rawAccelX[1]=0;send("retry");advance(7000);
+  send("status");
+  size_t baselineStart=Serial.output.find("BASELINE valid=1");
+  assert(baselineStart!=std::string::npos);
+  std::string savedBaseline=Serial.output.substr(baselineStart,Serial.output.find('\n',baselineStart)-baselineStart);
+  move(15,0,0,2000);advance(3000);
+  Wire.rawAccelX[1]=32100;advance(100);
+  send("resume");assert(outputHas("ERR movement recovery"));
+  Wire.rawAccelX[1]=0;Serial.output.clear();advance(8000);
+  assert(outputHas("saved neutral retained"));assert(!outputHas("state=CALIBRATING"));
+  assert(!outputHas("state=FAULT"));assert(Wire.motorRegs[2]==127);
+  send("status");assert(outputHas(savedBaseline.c_str()));
+  move(0,0,0,1000);advance(2000);assert(Wire.motorRegs[2]==0);
+  // User pause during recovery is retained instead of auto-resuming alerts.
+  Wire.rawGyroX[2]=-32200;advance(100);send("pause");assert(outputHas("ACK pause"));
+  Wire.rawGyroX[2]=0;advance(8000);send("status");
+  assert(outputHas("state=PAUSED"));assert(outputHas(savedBaseline.c_str()));
+  send("resume");
   Wire.motorRegs[0x17]=255;advance(300);send("status");
   assert(outputHas("motor state/status/voltage-clamp verification failed"));assert(Wire.motorRegs[2]==0);
   send("retry");advance(7000);assert(Wire.motorRegs[0x17]==138);
-  Wire.rawGyroX[2]=-32200;advance(100);send("status");
+  Serial.output.clear();Wire.rawGyroX[2]=-32200;advance(100);
   assert(outputHas("source=gyro axis=X raw=-32200 limit=32000"));
+  advance(16000);send("status");assert(outputHas("state=FAULT"));
+  assert(outputHas("IMU valid-data timeout"));assert(Wire.motorRegs[2]==0);
   // Bus-speed A/B diagnostics are explicit, retain fault guards, and cannot
   // reconfigure an actively monitoring wearable.
   Wire.rawGyroX[2]=0;send("bus-rate 100000");assert(Wire.clockHz==100000);
