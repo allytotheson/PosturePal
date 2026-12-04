@@ -92,7 +92,8 @@ class PosturePal {
   bool quickRecovery=false; unsigned goodFrames=0;
   uint32_t validStamp[3]={}, gaps[3]={}, missed[3]={}, clipped[3]={}, recoveries[3]={};
 
-  bool mountConfigured=false,mountOK=false,baselineValid=false,geometryValid=false;
+  bool initializedOnce=false;
+  bool mountConfigured=true,mountOK=true,baselineValid=false,geometryValid=false;
   uint32_t busHz=400000; // Diagnostic selection; default remains 400 kHz.
   bool motorEnabled=true; // Explicit sensor-only mode is RAM-only; hardware mode stays the default.
   bool have[3]={},newSample[3]={},rest[3]={};
@@ -223,8 +224,9 @@ class PosturePal {
     }
     bootUs=lastPoll=micros(); lastMotor=lastConfigCheck=millis();
     haveTick=false;maxTickGap=maxPollGap=lastTickGap=lastPollGap=0;
-    if(mountOK) beginCalibration();
-    else transition(State::PAUSED,"unverified axes: use axes <headward> <outward>, then mount-ok");
+    if(initializedOnce && mountOK) beginCalibration();
+    else transition(State::PAUSED,"ready; start calibration when upright");
+    initializedOnce=true;
     return state!=State::FAULT;
   }
   static int16_t signedLE(const uint8_t* bytes) {
@@ -309,7 +311,11 @@ class PosturePal {
     }
     accelerationNorm[i]=std::sqrt(acc[0]*acc[0]+acc[1]*acc[1]+acc[2]*acc[2]);
     angularSpeedDps[i]=std::sqrt(double(gyr[0])*gyr[0]+double(gyr[1])*gyr[1]+double(gyr[2])*gyr[2])*pp::DEG;
-    if(accelerationNorm[i]<0.1*G) { fault("near-zero acceleration / free fall"); return false; }
+    if(accelerationNorm[i]<0.1*G) {
+      if(pp::elapsed(now,validStamp[i],1000000)) return acquisitionFault(i,"IMU valid-data timeout");
+      stamp[i]=now;have[i]=true;
+      return recover(i,"acceleration temporarily unavailable",false);
+    }
     measuredUp[i]={acc[0]/accelerationNorm[i],acc[1]/accelerationNorm[i],acc[2]/accelerationNorm[i]};
     uint32_t filterStart=micros();
     // Fixed-rate VQF: integrate this sample once; missing motion is not extrapolated.
@@ -337,7 +343,8 @@ class PosturePal {
     if(state==State::RECOVERING) {
       bool quiet=pp::elapsed(now,lastClipped,3000);
       for(uint8_t i=0;i<3;i++) {
-        quiet=quiet&&usable[i]&&angularSpeedDps[i]<=5&&std::fabs(accelerationNorm[i]-G)<=0.10*G;
+        double recoveryTilt;
+        quiet=quiet&&pp::sagittalTilt(up[i],recoveryTilt)&&usable[i]&&angularSpeedDps[i]<=5&&std::fabs(accelerationNorm[i]-G)<=0.10*G;
         // Confirm the restarted filter agrees with measured gravity (within 2 degrees).
         pp::Vec gravity=alignment[i].apply(measuredUp[i]);
         quiet=quiet&&(up[i].x*gravity.x+up[i].y*gravity.y+up[i].z*gravity.z>=0.999390827);
@@ -358,7 +365,7 @@ class PosturePal {
       if(!pp::sagittalTilt(up[i],tilt[i])) geometryValid=false;
     }
     if(!geometryValid) {
-      if(mountOK) fault("sagittal projection undefined; check sensor orientation");
+      if(mountOK) recover(0,"posture angle temporarily unavailable",false);
       return; // Before axes are verified, raw up vectors are still available for setup.
     }
     pp::regions(tilt,regional);
@@ -381,7 +388,7 @@ class PosturePal {
         transition(State::MONITORING,"neutral saved in RAM");
       } else {
         if(still&&!calibration.tracking) calWaitReason="posture changed too much; capture restarted";
-        if(pp::elapsed(now,calStart,CAL_TIMEOUT_MS)) fault("calibration timeout; use status for last calibration blocker");
+        if(pp::elapsed(now,calStart,CAL_TIMEOUT_MS)) { baselineValid=false; calibration.reset(); transition(State::PAUSED,"calibration incomplete; hold upright and start calibration again"); }
       }
     }
     if(!baselineValid) return;
@@ -397,7 +404,17 @@ class PosturePal {
       if(stopOrFault()) transition(State::MONITORING,"both regions within recovery limits");
     }
   }
+  uint32_t lastBattery=0;
+  void batteryStatus() {
+#if defined(ARDUINO_NRF52840_FEATHER) && defined(PIN_VBAT)
+    analogReference(AR_INTERNAL);
+    analogReadResolution(12);
+    const float volts=analogRead(PIN_VBAT)*(7.2f/4096.0f);
+    log.line("BATTERY voltage=%.3f",double(volts));
+#endif
+  }
   void status() {
+    batteryStatus();
     log.line("POSTUREPAL firmware=feather-v5-recovery calibration=3s-settle+2s-still vqf_bits=%u",unsigned(sizeof(vqf_real_t)*8));
     log.line("PROTOCOL version=1 transport=newline-ascii");
     log.line("BUS_CONFIG hz=%lu",(unsigned long)busHz);
@@ -607,7 +624,7 @@ class PosturePal {
 
 public:
   PosturePal():bus(Wire),motor(bus),filters{VQF(filterParameters(),TS),VQF(filterParameters(),TS),VQF(filterParameters(),TS)} {
-    for(int i=0;i<3;i++) alignment[i]={{{1,0,0},{0,1,0},{0,0,1}}}; // UNVERIFIED placeholder
+    for(int i=0;i<3;i++) pp::makeAlignment("+X","+Z",alignment[i]); // Verified fixed vest mounting
   }
   void begin() {
     Serial.begin(115200); // No wait: battery operation must not depend on a USB host.
@@ -657,6 +674,7 @@ public:
     }
 
     uint32_t diagStart=micros();
+    if(pp::elapsed(millis(),lastBattery,10000)) { lastBattery=millis();batteryStatus(); }
     diagnostics();
     senseDiagnostics();
     busDiagnostics();

@@ -1,5 +1,19 @@
 # PosturePal desktop app
 
+## Updated fixed-mount workflow
+
+The vest now defaults to verified +X headward / +Z outward mounting and boots
+paused. Press Start calibration while upright; routine axes and mount-ok commands
+are no longer needed. Advanced mounting overrides still require acknowledgment.
+Pause monitoring keeps Bluetooth connected and stops feedback; it does not power
+off the battery. Retry and motor-mode changes reinitialize and recalibrate.
+Brief loss of acceleration or sagittal geometry enters tracking recovery; hardware
+faults remain latched. Calibration timeout returns paused for another attempt.
+Desktop Device controls exposes advanced actions; Diagnostics retains manual
+commands and Clear log. Earlier manual mounting instructions below apply only
+to mounting overrides or older firmware.
+
+
 Native Python/PySide6 desktop companion with Bleak BLE communication and local SQLite history. The schematic spinal model is illustrative.
 
 ## Run

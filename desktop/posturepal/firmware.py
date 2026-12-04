@@ -14,6 +14,22 @@ STATES = "SETTLING|CALIBRATING|MONITORING|ALERT|PAUSED|RECOVERING|FAULT"
 
 
 @dataclass(frozen=True)
+class Battery:
+    voltage: float
+
+    @property
+    def percent(self):
+        # Approximate single-cell LiPo voltage curve, not a fuel gauge.
+        points = [(3.2, 0), (3.5, 5), (3.7, 20), (3.8, 40), (3.9, 60), (4.0, 80), (4.2, 100)]
+        if self.voltage <= points[0][0]:
+            return 0
+        for (low, a), (high, b) in zip(points, points[1:]):
+            if self.voltage <= high:
+                return round(a + (b-a)*(self.voltage-low)/(high-low))
+        return 100
+
+
+@dataclass(frozen=True)
 class Reading:
     upper: float
     lower: float
@@ -93,6 +109,11 @@ class FirmwareCodec:
 
     @staticmethod
     def parse(line, received_at):
+        if line.startswith("BATTERY "):
+            match = re.fullmatch(r"BATTERY voltage=(\d+\.\d+)", line)
+            if not match or not 2.5 <= float(match[1]) <= 4.35:
+                raise ValueError("Battery voltage unavailable or out of range")
+            return Battery(float(match[1]))
         match = re.fullmatch(
             rf"upper_deg={NUMBER} lower_deg={NUMBER} buzz=([01])(?: base_deg={NUMBER})?", line
         )

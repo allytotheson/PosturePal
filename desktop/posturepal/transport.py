@@ -15,6 +15,7 @@ from .firmware import (
     Baseline,
     DeviceState,
     FirmwareCodec,
+    Battery,
     ProtocolVersion,
     Readback,
     Reading,
@@ -346,6 +347,7 @@ class BluetoothTransport(QObject):
         self.busy = False
         self.settings = None
         self.baseline = (None, None)
+        self.battery = None
         self.state = "UNKNOWN"
         self.fault_reason = None
         self._baseline_refresh_needed = False
@@ -420,6 +422,7 @@ class BluetoothTransport(QObject):
         generation = self.generation
         self.settings = None
         self.baseline = (None, None)
+        self.battery = None
         self.state = "UNKNOWN"
         self.fault_reason = None
         self._baseline_refresh_needed = False
@@ -443,6 +446,8 @@ class BluetoothTransport(QObject):
             )
             if event.angles and self.state in ("MONITORING", "ALERT"):
                 self._baseline_refresh_needed = False
+        elif isinstance(event, Battery):
+            self.battery = event
         elif isinstance(event, DeviceState):
             previous_state = self.state
             self.state = event.state
@@ -482,7 +487,7 @@ class BluetoothTransport(QObject):
                     event.upper,
                     event.lower,
                     *states,
-                    None,
+                    self.battery.percent if self.battery else None,
                     self.state.lower(),
                     event.buzz,
                     event.base_deg,
@@ -515,6 +520,7 @@ class BluetoothTransport(QObject):
         self.connected = False
         self.settings = None
         self.baseline = (None, None)
+        self.battery = None
         self.state = "UNKNOWN"
         self.fault_reason = None
         self._baseline_refresh_needed = False
@@ -545,6 +551,7 @@ class BluetoothTransport(QObject):
         self.busy = False
         self.settings = None
         self.baseline = (None, None)
+        self.battery = None
         self.state = "UNKNOWN"
         self.fault_reason = None
         self._baseline_refresh_needed = False

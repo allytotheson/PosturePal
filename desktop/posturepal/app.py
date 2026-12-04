@@ -27,7 +27,7 @@ from PySide6.QtWidgets import (
 )
 
 from .domain import Settings
-from .firmware import Baseline, DeviceState, Readback
+from .firmware import Battery, Baseline, DeviceState, Readback
 from .history import SessionDetails
 from .qt_startup import create_application
 from .spine import SpineWidget
@@ -35,21 +35,21 @@ from .storage import Storage
 from .transport import BluetoothTransport, MockTransport
 
 STYLE = """
-QMainWindow,QWidget#root { background:#f2f2f2; color:#30343a; }
-QWidget { font-family:Helvetica; font-size:13px; color:#30343a; }
-QFrame#sidebar { background:#e9eaec; border:1px solid #d3d5d8; border-radius:4px; }
-QFrame#card { background:white; border:1px solid #d3d5d8; border-radius:4px; }
-QLabel#title { font-size:22px; font-weight:600; }
+QMainWindow,QWidget#root { background:#eef4f7; color:#09213b; }
+QWidget { font-family:Helvetica; font-size:13px; color:#09213b; }
+QFrame#sidebar { background:#ffffff; border:1px solid #b8c9d7; border-radius:4px; }
+QFrame#card { background:white; border:1px solid #b8c9d7; border-radius:4px; }
+QLabel#title { font-size:28px; font-weight:600; }
 QLabel#brand { font-size:20px; font-weight:600; }
 QLabel#eyebrow { color:#60656d; font-size:12px; }
 QLabel#muted { color:#676c74; font-size:11px; }
 QLabel#section { font-size:14px; font-weight:600; }
 QLabel#metric { font-size:22px; font-weight:500; }
 QLabel#banner { background:#edf1f5; border-radius:3px; padding:8px; color:#3d5367; }
-QPushButton { min-height:16px; background:#4b6e91; color:white; padding:7px 11px; border:1px solid #3e607f; border-radius:4px; }
-QPushButton:hover { background:#3e607f; }
+QPushButton { min-height:16px; background:#087d68; color:white; padding:7px 11px; border:1px solid #006653; border-radius:4px; }
+QPushButton:hover { background:#006653; }
 QPushButton:disabled { background:#ececec; color:#95999f; border-color:#d8dadd; }
-QPushButton#secondary { background:#f7f7f7; color:#30343a; border-color:#c7cbd0; }
+QPushButton#secondary { background:#f7f7f7; color:#09213b; border-color:#c7cbd0; }
 QPushButton#secondary:hover { background:#e8ecf0; }
 QPushButton#secondary:disabled { background:#ececec; color:#95999f; border-color:#d8dadd; }
 QPushButton:checked { background:#dde6ef; color:#354f69; }
@@ -61,7 +61,7 @@ QFrame#fault { background:#fff1ed; border:1px solid #d5a394; border-radius:4px; 
 QFrame#fault QLabel { background:transparent; border:0; color:#783a2c; }
 QSlider::groove:horizontal { background:#d6d9dd; height:5px; border-radius:2px; }
 QSlider::handle:horizontal { background:#577b9b; width:14px; margin:-5px 0; border-radius:7px; }
-QTableWidget { border:1px solid #d3d5d8; background:white; gridline-color:#e4e6e8; }
+QTableWidget { border:1px solid #b8c9d7; background:white; gridline-color:#e4e6e8; }
 QHeaderView::section { background:#eceef0; padding:8px; border:0; }
 """
 
@@ -151,7 +151,7 @@ class Window(QMainWindow):
         outer.setSpacing(16)
         sidebar, side = card()
         sidebar.setObjectName("sidebar")
-        sidebar.setFixedWidth(170)
+        sidebar.setFixedWidth(210)
         side.addWidget(label("PosturePal", "brand"))
         side.addSpacing(18)
         side.addWidget(label("Navigation", "eyebrow"))
@@ -159,6 +159,8 @@ class Window(QMainWindow):
             button("Live posture", lambda: self.pages.setCurrentIndex(0), True)
         )
         side.addWidget(button("Session history", self.show_history, True))
+        side.addWidget(button("Device controls", self.show_device_actions, True))
+        side.addWidget(button("Diagnostics", self.toggle_diagnostics, True))
         side.addStretch()
         side.addWidget(label("18-500 · TEAM B5\nPython desktop · v0.2", "muted"))
         outer.addWidget(sidebar)
@@ -210,7 +212,7 @@ class Window(QMainWindow):
             "Read device status", lambda: self.ble_command("status"), True
         )
         br.addWidget(self.status_button)
-        self.ble_pause_button = button("Pause vest", self.toggle_ble_pause, True)
+        self.ble_pause_button = button("Pause monitoring", self.toggle_ble_pause, True)
         br.addWidget(self.ble_pause_button)
         self.diagnostics_button = button("Diagnostics", self.toggle_diagnostics, True)
         br.addWidget(self.diagnostics_button)
@@ -259,6 +261,8 @@ class Window(QMainWindow):
         self.command_button = button("Send command", self.send_device_command, True)
         command_row.addWidget(self.command_button)
         diagnostics.addLayout(command_row)
+        diagnostics.addWidget(button("Clear log", self.device_log.clear, True))
+        diagnostics.addWidget(button("All device actions", self.show_device_actions, True))
         self.diagnostics_panel.hide()
         bl.addWidget(self.diagnostics_panel)
         self.ble_panel.hide()
@@ -293,7 +297,7 @@ class Window(QMainWindow):
         dashboard = QHBoxLayout()
         dashboard.setSpacing(18)
         visual, vl = card()
-        vl.addWidget(label("Posture model", "section"))
+        vl.addWidget(label("Spinal visualization", "section"))
         vr = QHBoxLayout()
         vr.addWidget(label("Spinal column with skeletal context", "muted"))
         vr.addStretch()
@@ -316,7 +320,7 @@ class Window(QMainWindow):
         posture, pl = card()
         posture.setFixedWidth(300)
         pl.setSpacing(6)
-        pl.addWidget(label("Posture check", "section"))
+        pl.addWidget(label("Calibration", "section"))
         self.banner = label("Waiting for simulated readings", "banner")
         self.banner.setWordWrap(True)
         pl.addWidget(self.banner)
@@ -334,7 +338,7 @@ class Window(QMainWindow):
             self.angle_labels.append(angle)
             self.state_labels.append(state)
         self.calibrate_button = button(
-            "Set current posture as baseline", self.calibrate
+            "Start calibration", self.calibrate
         )
         self.calibrate_button.setEnabled(False)
         pl.addWidget(self.calibrate_button)
@@ -345,7 +349,7 @@ class Window(QMainWindow):
         right.addWidget(posture)
         settings, sl = card()
         sl.setSpacing(6)
-        sl.addWidget(label("Feedback settings", "section"))
+        sl.addWidget(label("Threshold settings", "section"))
         self.settings_detail = label("Applied by the simulated MCU", "muted")
         sl.addWidget(self.settings_detail)
         grid = QGridLayout()
@@ -531,7 +535,6 @@ class Window(QMainWindow):
         )
         if self.mode == "BLE vest":
             status = f"{self.ble.state.title()} · Alert requested: {'yes' if f.buzz else 'no'}"
-            self.battery_label.setText("—")
             self.source_label.setText("BLE vest")
             self.device_status.setText(
                 f"State: {self.ble.state} · Receiving wearable readings"
@@ -789,9 +792,9 @@ class Window(QMainWindow):
         self.status_button.setEnabled(ready)
         self.command_button.setEnabled(ready and self.pending is None)
         self.command_input.setEnabled(ready and self.pending is None)
-        self.ble_pause_button.setEnabled(functional and self.pending is None)
+        self.ble_pause_button.setEnabled(ready and not faulted and self.pending is None)
         self.ble_pause_button.setText(
-            "Resume vest" if self.ble.state == "PAUSED" else "Pause vest"
+            "Resume monitoring" if self.ble.state == "PAUSED" else "Pause monitoring"
         )
         self.calibrate_button.setEnabled(functional and self.pending is None)
         self.apply_button.setEnabled(
@@ -835,6 +838,9 @@ class Window(QMainWindow):
         if self.mode != "BLE vest" or self.closing:
             return
         self.connected = connected
+        if not connected:
+            self.battery_label.setText("—")
+            self.battery_detail.setText("Not reported")
         self.previous_time = None
         if connected:
             if self.ble.state == "FAULT":
@@ -881,6 +887,9 @@ class Window(QMainWindow):
         self.dwell.setValue(settings.dwell_ms / 1000)
 
     def on_ble_event(self, event):
+        if isinstance(event, Battery):
+            self.battery_label.setText(f"~{event.percent}%")
+            self.battery_detail.setText(f"{event.voltage:.2f} V · estimated; charging affects estimate")
         if self.mode != "BLE vest" or self.closing:
             return
         if isinstance(event, str):
@@ -954,10 +963,27 @@ class Window(QMainWindow):
     def ble_command(self, command):
         try:
             self.ble.command(command)
+            self.command_input.clear()
             self.device_status.setText(f"Waiting for firmware: {command}")
         except (RuntimeError, ValueError) as exc:
             self.on_ble_error(str(exc))
         self.update_ble_controls()
+
+    def show_device_actions(self):
+        from PySide6.QtWidgets import QDialog, QFormLayout
+        dialog = QDialog(self)
+        dialog.setWindowTitle("All device actions")
+        form = QFormLayout(dialog)
+        for title, command in [("Read status", "status"), ("Check sensor stability", "sense"), ("Help", "help"), ("Start calibration", "calibrate"), ("Pause monitoring", "pause"), ("Resume monitoring", "resume"), ("Retry device", "retry"), ("Disable haptics (reinitializes)", "motor off"), ("Enable haptics (reinitializes)", "motor on"), ("Scan bus (fault only)", "scan"), ("Timing trace", "timing")]:
+            form.addRow(button(title, lambda checked=False, c=command: self.ble_command(c), True))
+        for title, choices in [("Mounting override", ["axes " + a + " " + b for a in ("+X", "-X", "+Y", "-Y", "+Z", "-Z") for b in ("+X", "-X", "+Y", "-Y", "+Z", "-Z") if a[1] != b[1]]), ("Bus rate (paused/fault)", ["bus-rate 100000", "bus-rate 400000"]), ("Sensor trace (fault only)", ["trace 0", "trace 1", "trace 2"])]:
+            combo = QComboBox()
+            combo.addItems(choices)
+            form.addRow(title, combo)
+            form.addRow(button("Apply " + title, lambda checked=False, c=combo: self.ble_command(c.currentText()), True))
+        form.addRow(button("Acknowledge verified mounting override", lambda: self.ble_command("mount-ok"), True))
+        form.addRow(label("Thresholds and dwell are editable on Live posture. Changes require a connected vest."))
+        dialog.exec()
 
     def toggle_diagnostics(self):
         self.diagnostics_panel.setVisible(self.diagnostics_panel.isHidden())

@@ -109,3 +109,16 @@ record that validation limitation rather than claiming ASan coverage.
 regional readings so the model can show whole-trunk lean. The desktop accepts
 older lines without this suffix and labels that display as regional-only.
 Update strict external parsers to accept the suffix before upgrading firmware.
+
+## Battery telemetry
+
+The nRF52840 Feather reports `BATTERY voltage=3.800` on status requests and
+every ten seconds, including while paused. It uses PIN_VBAT/A6, the onboard
+2:1 divider, an explicit 3.6 V ADC range and 12-bit resolution. See
+https://learn.adafruit.com/introducing-the-adafruit-nrf52840-feather/power-management
+The app shows voltage and an approximate single-cell LiPo percentage, and stores
+the estimate with posture samples. Charging/load affect estimates; battery presence
+and charging status cannot be determined from this measurement. USB-only operation
+may produce a plausible voltage even without a battery. Values outside 2.5–4.35 V
+are rejected. Older firmware remains supported with battery unreported.
+M4 telemetry is unchanged. Bench-check against a multimeter before relying on it.

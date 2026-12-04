@@ -47,8 +47,9 @@ int main() {
   assert(!outputHas("upper_deg="));assert(!outputHas("SENSE"));
   send("sense");assert(outputHas("SENSE imu=0 site=T3")); // Explicit diagnostics remain available.
   send("status");assert(outputHas("trigger=7.50,7.50 recovery=4.00,4.00 duration_ms=2000"));
-  assert(Wire.motorRegs[2]==0); send("resume");assert(outputHas("ERR mounting"));
-  send("mount-ok");assert(outputHas("ERR configure axes"));
+  assert(Wire.motorRegs[2]==0);
+  send("status");assert(outputHas("state=PAUSED"));assert(outputHas("mount_configured=1 mount_ok=1"));
+  send("calibrate");assert(outputHas("SETTLING"));
   // Virtual fixture: +Z headward and -X outward -> identity mapping.
   send("axes +Z -X");send("mount-ok");assert(outputHas("SETTLING"));
   advance(5500);send("status");assert(outputHas("state=MONITORING"));assert(outputHas("baseline_valid=1"));

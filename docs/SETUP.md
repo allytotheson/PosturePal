@@ -1,5 +1,19 @@
 # Setup and operation
 
+## Updated fixed-mount workflow
+
+The vest now defaults to verified +X headward / +Z outward mounting and boots
+paused. Press Start calibration while upright; routine axes and mount-ok commands
+are no longer needed. Advanced mounting overrides still require acknowledgment.
+Pause monitoring keeps Bluetooth connected and stops feedback; it does not power
+off the battery. Retry and motor-mode changes reinitialize and recalibrate.
+Brief loss of acceleration or sagittal geometry enters tracking recovery; hardware
+faults remain latched. Calibration timeout returns paused for another attempt.
+Desktop Device controls exposes advanced actions; Diagnostics retains manual
+commands and Clear log. Earlier manual mounting instructions below apply only
+to mounting overrides or older firmware.
+
+
 For the current **Feather M4 Express**, start with [FEATHER_M4.md](FEATHER_M4.md).
 The board installation, optimization and upload instructions below describe the
 original nRF52840 target; wiring, mounting, commands and calibration apply to both.
